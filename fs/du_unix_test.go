@@ -38,6 +38,15 @@ func getBsize(root string) (int64, error) {
 	return int64(s.Bsize), nil //nolint: unconvert
 }
 
+// skipIfPermissionBypassed skips permission based tests when the current user
+// can read directories regardless of their mode.
+func skipIfPermissionBypassed(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permission checks")
+	}
+}
+
 // getTmpAlign returns filesystem specific size alignment functions
 // first:  aligns filesize to file usage based on blocks
 // second: determines directory usage based on directory count (assumes small directories)

@@ -29,3 +29,9 @@ func getTmpAlign(t testing.TB) (func(int64) int64, func(int64) int64, error) {
 func duCheck(string) (int64, error) {
 	return 0, errNotImplemented
 }
+
+// skipIfPermissionBypassed skips permission based tests; Windows has no
+// equivalent POSIX directory mode to make unreadable.
+func skipIfPermissionBypassed(t *testing.T) {
+	t.Skip("directory permissions are not modelled on windows")
+}

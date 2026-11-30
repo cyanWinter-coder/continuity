@@ -21,58 +21,35 @@ package fs
 import (
 	"context"
 	"os"
-	"path/filepath"
 )
 
-func diskUsage(ctx context.Context, roots ...string) (Usage, error) {
-	var size int64
-
-	// TODO(stevvooe): Support inodes (or equivalent) for windows.
-
-	for _, root := range roots {
-		if err := filepath.Walk(root, func(path string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return handleWalkError(root, path, err)
-			}
-
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-
-			size += fi.Size()
-			return nil
-		}); err != nil {
-			return Usage{}, err
-		}
-	}
-
-	return Usage{
-		Size: size,
-	}, nil
+// account adds the apparent size of fi to the walk's total. Windows has no
+// inode equivalent to deduplicate hard links by, so every path is counted.
+func (w *usageWalk) account(_ string, fi os.FileInfo) error {
+	w.usage.Size += fi.Size()
+	return nil
 }
 
 func diffUsage(ctx context.Context, a, b string) (Usage, error) {
-	var size int64
+	w := newUsageWalk(ctx)
 
-	if err := Changes(ctx, a, b, func(kind ChangeKind, _ string, fi os.FileInfo, err error) error {
+	err := Changes(ctx, a, b, func(kind ChangeKind, path string, fi os.FileInfo, err error) error {
 		if err != nil {
-			return err
-		}
-
-		if kind == ChangeKindAdd || kind == ChangeKindModify {
-			size += fi.Size()
-
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			w.skip(path, err)
 			return nil
-
 		}
-		return nil
-	}); err != nil {
-		return Usage{}, err
-	}
 
-	return Usage{
-		Size: size,
-	}, nil
+		if kind != ChangeKindAdd && kind != ChangeKindModify {
+			return nil
+		}
+		return w.account(path, fi)
+	})
+	if err != nil {
+		w.usage.Incomplete = true
+		return w.usage, err
+	}
+	return w.usage, nil
 }

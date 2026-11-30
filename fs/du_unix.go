@@ -22,7 +22,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 )
 
@@ -34,12 +33,6 @@ import (
 //	  file, in 512-byte units.  (This may be smaller than
 //	  st_size/512 when the file has holes.)
 const blocksUnitSize = 512
-
-type inode struct {
-	// TODO(stevvooe): Can probably reduce memory usage by not tracking
-	// device, but we can leave this right for now.
-	dev, ino uint64
-}
 
 func newInode(stat *syscall.Stat_t) inode {
 	return inode{
@@ -58,78 +51,47 @@ func fileInfoStat(path string, fi os.FileInfo) (*syscall.Stat_t, error) {
 	return stat, nil
 }
 
-func diskUsage(ctx context.Context, roots ...string) (Usage, error) {
-	var (
-		size   int64
-		inodes = map[inode]struct{}{} // expensive!
-	)
-
-	for _, root := range roots {
-		if err := filepath.Walk(root, func(path string, fi os.FileInfo, err error) error {
-			if err != nil {
-				return handleWalkError(root, path, err)
-			}
-
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-
-			stat, err := fileInfoStat(path, fi)
-			if err != nil {
-				return err
-			}
-			inoKey := newInode(stat)
-			if _, ok := inodes[inoKey]; !ok {
-				inodes[inoKey] = struct{}{}
-				size += stat.Blocks * blocksUnitSize
-			}
-
-			return nil
-		}); err != nil {
-			return Usage{}, err
-		}
+// account adds fi to the walk's total unless its inode was already accounted
+// for. st_blocks is used rather than st_size so the space actually allocated
+// to sparse files is counted.
+func (w *usageWalk) account(path string, fi os.FileInfo) error {
+	stat, err := fileInfoStat(path, fi)
+	if err != nil {
+		return err
 	}
-
-	return Usage{
-		Inodes: int64(len(inodes)),
-		Size:   size,
-	}, nil
+	inoKey := newInode(stat)
+	if _, ok := w.inodes[inoKey]; ok {
+		return nil
+	}
+	w.inodes[inoKey] = struct{}{}
+	w.usage.Size += stat.Blocks * blocksUnitSize
+	w.usage.Inodes++
+	return nil
 }
 
 func diffUsage(ctx context.Context, a, b string) (Usage, error) {
-	var (
-		size   int64
-		inodes = map[inode]struct{}{} // expensive!
-	)
+	w := newUsageWalk(ctx)
 
-	if err := Changes(ctx, a, b, func(kind ChangeKind, path string, fi os.FileInfo, err error) error {
+	err := Changes(ctx, a, b, func(kind ChangeKind, path string, fi os.FileInfo, err error) error {
 		if err != nil {
-			return err
-		}
-
-		if kind == ChangeKindAdd || kind == ChangeKindModify {
-			stat, err := fileInfoStat(path, fi)
-			if err != nil {
-				return err
+			// A path that could not be traversed cannot be compared; it
+			// contributes no usage but its absence is recorded so the
+			// result is not mistaken for a complete accounting.
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
 			}
-			inoKey := newInode(stat)
-			if _, ok := inodes[inoKey]; !ok {
-				inodes[inoKey] = struct{}{}
-				size += stat.Blocks * blocksUnitSize
-			}
-
+			w.skip(path, err)
 			return nil
-
 		}
-		return nil
-	}); err != nil {
-		return Usage{}, err
-	}
 
-	return Usage{
-		Inodes: int64(len(inodes)),
-		Size:   size,
-	}, nil
+		if kind != ChangeKindAdd && kind != ChangeKindModify {
+			return nil
+		}
+		return w.account(path, fi)
+	})
+	if err != nil {
+		w.usage.Incomplete = true
+		return w.usage, err
+	}
+	return w.usage, nil
 }
