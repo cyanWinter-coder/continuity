@@ -95,7 +95,7 @@ func sameFile(f1, f2 *currentPath) (bool, error) {
 		return equalStat, err
 	}
 
-	if eq, err := compareCapabilities(f1.fullPath, f2.fullPath); err != nil || !eq {
+	if eq, err := compareXAttrs(f1.fullPath, f2.fullPath); err != nil || !eq {
 		return eq, err
 	}
 
@@ -104,6 +104,15 @@ func sameFile(f1, f2 *currentPath) (bool, error) {
 		if f1.f.Size() != f2.f.Size() {
 			return false, nil
 		}
+
+		// A symbolic link has no content of its own; its target is the
+		// data, so it is always compared regardless of how the
+		// modification times line up. Two links created in the same
+		// timestamp window can otherwise hide a different target.
+		if (f1.f.Mode() & os.ModeSymlink) == os.ModeSymlink {
+			return compareSymlinkTarget(f1.fullPath, f2.fullPath)
+		}
+
 		t1 := f1.f.ModTime()
 		t2 := f2.f.ModTime()
 
@@ -111,18 +120,20 @@ func sameFile(f1, f2 *currentPath) (bool, error) {
 			return false, nil
 		}
 
-		// If the timestamp may have been truncated in both of the
-		// files, check content of file to determine difference
-		if t1.Nanosecond() == 0 && t2.Nanosecond() == 0 {
-			if (f1.f.Mode() & os.ModeSymlink) == os.ModeSymlink {
-				return compareSymlinkTarget(f1.fullPath, f2.fullPath)
-			}
+		// Normalize the timestamps to the granularity supported by the
+		// source and destination filesystems. When the normalized
+		// timestamps match but at least one filesystem stores mtimes
+		// with coarse granularity the content must be compared to
+		// detect changes hidden by timestamp truncation.
+		sameTime, needContent := sameModTime(t1, t2, mtimeGranularity(f1.fullPath), mtimeGranularity(f2.fullPath))
+		if !sameTime {
+			return false, nil
+		}
+		if needContent {
 			if f1.f.Size() == 0 { // if file sizes are zero length, the files are the same by definition
 				return true, nil
 			}
 			return compareFileContent(f1.fullPath, f2.fullPath)
-		} else if t1.Nanosecond() != t2.Nanosecond() {
-			return false, nil
 		}
 	}
 

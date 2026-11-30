@@ -34,8 +34,9 @@ func compareSysStat(s1, s2 interface{}) (bool, error) {
 	return f1.FileAttributes == f2.FileAttributes, nil
 }
 
-func compareCapabilities(p1, p2 string) (bool, error) {
-	// TODO: Use windows equivalent
+// compareXAttrs is a no-op on Windows: NTFS extended attributes are
+// not part of the comparison yet.
+func compareXAttrs(p1, p2 string) (bool, error) {
 	return true, nil
 }
 
