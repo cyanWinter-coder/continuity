@@ -65,6 +65,11 @@ func copyFile(target, source string, sync bool) error {
 		// ENXIO means no data in the file at all. In other words it's entirely sparse.
 		// The truncated target is already correct.
 		if errors.Is(err, syscall.ENXIO) {
+			if sync {
+				if err := tgt.Sync(); err != nil {
+					return fmt.Errorf("failed to sync target %s: %w", target, err)
+				}
+			}
 			return nil
 		}
 
