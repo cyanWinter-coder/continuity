@@ -31,6 +31,13 @@ type currentPath struct {
 	path     string
 	f        os.FileInfo
 	fullPath string
+	// err carries a non-fatal traversal diagnostic for path. When set, f is
+	// nil and the entry represents an unreadable directory, a failed stat or
+	// a similar condition which must be reported while keeping the walk going.
+	err error
+	// linkSource is the first path at which this entry's inode was
+	// encountered. It is empty for first occurrences and non hard links.
+	linkSource string
 }
 
 func pathChange(lower, upper *currentPath) (ChangeKind, string) {
@@ -175,40 +182,6 @@ func compareFileContent(p1, p2 string) (bool, error) {
 			return true, nil
 		}
 	}
-}
-
-func pathWalk(ctx context.Context, root string, pathC chan<- *currentPath) error {
-	return filepath.Walk(root, func(path string, f os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-
-		// Rebase path
-		path, err = filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-
-		path = filepath.Join(string(os.PathSeparator), path)
-
-		// Skip root
-		if path == string(os.PathSeparator) {
-			return nil
-		}
-
-		p := &currentPath{
-			path:     path,
-			f:        f,
-			fullPath: filepath.Join(root, path),
-		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case pathC <- p:
-			return nil
-		}
-	})
 }
 
 func nextPath(ctx context.Context, pathC <-chan *currentPath) (*currentPath, error) {

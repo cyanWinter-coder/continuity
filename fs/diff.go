@@ -313,6 +313,28 @@ func doubleWalkDiff(ctx context.Context, changeFn ChangeFunc, a, b string) (err 
 				continue
 			}
 
+			// Drain traversal diagnostics. An entry carrying an error did not
+			// yield a file info, so it participates in no add/delete/modify
+			// comparison; it is forwarded to the change function while the
+			// remaining paths keep being processed. Each side's diagnostic is
+			// checked against its own entry so interleaved paths are handled
+			// correctly.
+			if (f1 != nil && f1.err != nil) || (f2 != nil && f2.err != nil) {
+				if f1 != nil && f1.err != nil {
+					if err := changeFn(ChangeKindUnmodified, f1.path, nil, f1.err); err != nil {
+						return err
+					}
+					f1 = nil
+				}
+				if f2 != nil && f2.err != nil {
+					if err := changeFn(ChangeKindUnmodified, f2.path, nil, f2.err); err != nil {
+						return err
+					}
+					f2 = nil
+				}
+				continue
+			}
+
 			var f os.FileInfo
 			k, p := pathChange(f1, f2)
 			switch k {
